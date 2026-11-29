@@ -151,7 +151,7 @@ function renderStations() {
         <h3>${esc(s.name)} <span class="badge ${s.protocol === 'newapi' ? 'ok' : ''}">${esc(protocolLabel(s.protocol))}</span>${invalid ? ' <span class="badge err">会话已失效</span>' : ''}</h3>
         <div class="row">
           ${LOGIN_PROTOCOLS.includes(s.protocol) ? `<button class="btn small" data-act="refresh" data-id="${esc(s.id)}">刷新</button>` : ''}
-          ${canLogin && (!hasSession || invalid) ? `<button class="btn small primary" data-act="login" data-id="${esc(s.id)}">${invalid ? (s.hasPassword ? '一键重新登录' : '重新登录') : (s.hasPassword ? '一键登录' : '登录')}</button>` : ''}
+          ${canLogin && (!hasSession || invalid) ? `<button class="btn small primary" data-act="login" data-id="${esc(s.id)}">${invalid ? '重新登录' : '登录'}</button>` : ''}
           <button class="btn small" data-act="probe" data-id="${esc(s.id)}">模型验真</button>
           <button class="btn small" data-act="pricing" data-id="${esc(s.id)}">定价</button>
           <button class="btn small" data-act="ratio" data-id="${esc(s.id)}">比例${s.rechargeRatio != null ? ' ' + s.rechargeRatio : ''}</button>
@@ -1153,6 +1153,11 @@ async function onMainClick(e) {
       const s = state.stations.find((x) => x.id === btn.dataset.id);
       let req = { needsTurnstile: false };
       try { req = await api('stations:loginRequirements', { stationId: s.id }); } catch { /* 探测失败按普通登录处理 */ }
+
+      // Sub2API 站：一键登录改为浏览器代登（打开登录网页），自动抓会话
+      if (s.protocol === 'sub2api') {
+        return browserLoginFlow(s.id);
+      }
 
       // 已保存密码 + 非 Turnstile → 一键登录（不弹输入框）
       if (s.hasPassword && !req.needsTurnstile) {
