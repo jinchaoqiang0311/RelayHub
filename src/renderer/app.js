@@ -152,6 +152,7 @@ function renderStations() {
         <div class="row">
           ${LOGIN_PROTOCOLS.includes(s.protocol) ? `<button class="btn small" data-act="refresh" data-id="${esc(s.id)}">刷新</button>` : ''}
           ${canLogin && (!hasSession || invalid) ? `<button class="btn small primary" data-act="login" data-id="${esc(s.id)}">${invalid ? '重新登录' : '登录'}</button>` : ''}
+          ${canLogin ? `<button class="btn small" data-act="weblogin" data-id="${esc(s.id)}" title="打开站点登录网页，手动登录后自动抓取会话（任何协议可用）">网页登录</button>` : ''}
           <button class="btn small" data-act="probe" data-id="${esc(s.id)}">模型验真</button>
           <button class="btn small" data-act="pricing" data-id="${esc(s.id)}">定价</button>
           <button class="btn small" data-act="ratio" data-id="${esc(s.id)}">比例${s.rechargeRatio != null ? ' ' + s.rechargeRatio : ''}</button>
@@ -1216,6 +1217,11 @@ async function onMainClick(e) {
         render();
         toast(err.message, 'err');
       }
+    }
+    // 网页登录：任何可登录协议都可手动选择走浏览器代登
+    if (act === 'weblogin') {
+      const s = state.stations.find((x) => x.id === btn.dataset.id);
+      return browserLoginFlow(s.id);
     }
     if (act === 'login') {
       const s = state.stations.find((x) => x.id === btn.dataset.id);
