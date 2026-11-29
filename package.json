@@ -1,7 +1,7 @@
 {
   "name": "relayhub",
   "productName": "RelayHub",
-  "version": "0.18.4",
+  "version": "0.18.5",
   "description": "多中转站 API Key 管理器：一键把任意中转站的 Key 配置到已安装的 AI Agent（Claude Code / Codex / Gemini CLI / Grok Build / OpenClaw / Hermes）",
   "author": "YG",
   "license": "MIT",
