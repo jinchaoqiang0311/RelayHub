@@ -384,39 +384,107 @@ function addStationDialog() {
         password: $('#ds-pass', el).value || null,
       };
       if (!payload.baseUrl) return toast('请填写站点地址', 'err');
-      const station = await api('stations:add', payload);
-      if (station.protocol === 'generic' && payload.protocol === null) {
-        toast('未识别出 new-api 协议特征，已按「通用模式」添加；若该站其实是 new-api 系，可手动改协议', 'err');
-      } else if (station.probe) {
-        toast(`已识别协议: ${station.protocol}${station.probe.version ? '（' + station.probe.version + '）' : ''}`, 'ok');
-      }
-      if (payload.username && payload.password) {
-        let req = { needsTurnstile: false };
-        try { req = await api('stations:loginRequirements', { stationId: station.id }); } catch { /* 探测失败按普通登录 */ }
-        if (req.needsTurnstile) {
+
+      // 重复站点提醒：同域名（含端口）已存在时问一下，避免重复添加
+      let existingHost = '';
+      try { existingHost = new URL(payload.baseUrl).hostname; } catch { /* URL 非法交给后端报错 */ }
+      if (existingHost) {
+        const dup = state.stations.find((s) => { try { return new URL(s.baseUrl).hostname === existingHost; } catch { return false; } });
+        if (dup) {
           el.remove();
-          toast('该站点开启了人机验证（Turnstile），请在打开的窗口里手动登录', 'ok');
+          const sel = dialog(`
+            <h3>该站点已存在</h3>
+            <p class="muted" style="margin:8px 0">「${esc(dup.name)}」（${esc(dup.baseUrl)}）已经在列表里了。</p>
+            <div class="row" style="margin-top:14px">
+              <button class="btn primary" id="dup-relogin">去重新登录</button>
+              <button class="btn" id="dup-add">仍要再添加一条</button>
+              <button class="btn" id="dup-cancel">取消</button>
+            </div>
+            <p class="muted" style="margin-top:10px;font-size:11.5px">会话失效请选「去重新登录」；同一站点的多个账号才需要「再添加一条」。</p>
+          `);
+          $('#dup-cancel', sel).onclick = () => sel.remove();
+          $('#dup-relogin', sel).onclick = () => { sel.remove(); document.querySelector(`[data-act="login"][data-id="${dup.id}"]`)?.click(); };
+          $('#dup-add', sel).onclick = () => { sel.remove(); continueAddStation(payload); };
+          return;
+        }
+      }
+
+      continueAddStation(payload, el);
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+}
+
+/** 添加流程后半段（重复检查通过后调用；el 为原对话框，可空） */
+async function continueAddStation(payload, el) {
+  try {
+    const station = await api('stations:add', payload);
+    if (station.protocol === 'generic' && payload.protocol === null) {
+      // 自动识别失败：给用户选择协议的机会，而不是静默落到通用模式
+      el?.remove();
+      const sel = dialog(`
+        <h3>未能识别协议</h3>
+        <p class="muted" style="margin:8px 0">「${esc(station.name)}」已添加，但自动探测没有认出协议特征（站点响应慢、限流或非典型部署都可能导致）。</p>
+        <label class="field">它实际是哪种？</label>
+        <select id="rp-proto">
+          <option value="newapi">new-api / one-api 系（最常见）</option>
+          <option value="sub2api">Sub2API</option>
+          <option value="generic">不确定，保持通用模式</option>
+        </select>
+        <div class="row" style="margin-top:14px"><button class="btn primary" id="rp-ok">确定</button><button class="btn" id="rp-cancel">保持现状</button></div>
+      `);
+      $('#rp-cancel', sel).onclick = () => { sel.remove(); refreshAll().then(render).catch(() => {}); };
+      $('#rp-ok', sel).onclick = async () => {
+        const proto = $('#rp-proto', sel).value;
+        sel.remove();
+        // 更新协议：直接改存储字段（无专用 IPC，走 store 级更新）
+        const st = state.stations.find((x) => x.id === station.id);
+        if (st) {
+          st.protocol = proto;
+          await api('stations:updateProtocol', { id: station.id, protocol: proto }).catch(async () => {
+            // 后端通道不存在时退化为删除重加（保留账密）
+            await api('stations:remove', { id: station.id });
+            await continueAddStation({ ...payload, protocol: proto }, null);
+          });
+          await refreshAll().catch(() => {}); render();
+          toast(`协议已设为 ${proto}`, 'ok');
+          if (proto !== 'generic' && payload.username && payload.password) {
+            document.querySelector(`[data-act="login"][data-id="${station.id}"]`)?.click();
+          }
+        }
+      };
+      return;
+    }
+    if (station.probe) {
+      toast(`已识别协议: ${station.protocol}${station.probe.version ? '（' + station.probe.version + '）' : ''}`, 'ok');
+    }
+    if (payload.username && payload.password) {
+      let req = { needsTurnstile: false };
+      try { req = await api('stations:loginRequirements', { stationId: station.id }); } catch { /* 探测失败按普通登录 */ }
+      if (req.needsTurnstile) {
+        el?.remove();
+        toast('该站点开启了人机验证（Turnstile），请在打开的窗口里手动登录', 'ok');
+        await browserLoginFlow(station.id);
+        return;
+      }
+      toast('正在登录…');
+      try {
+        await api('stations:login', { id: station.id });
+      } catch (err) {
+        if (/turnstile/i.test(err.message)) {
+          el?.remove();
+          toast('站点要求人机验证，请在打开的窗口里手动登录', 'ok');
           await browserLoginFlow(station.id);
           return;
         }
-        toast('正在登录…');
-        try {
-          await api('stations:login', { id: station.id });
-        } catch (err) {
-          if (/turnstile/i.test(err.message)) {
-            el.remove();
-            toast('站点要求人机验证，请在打开的窗口里手动登录', 'ok');
-            await browserLoginFlow(station.id);
-            return;
-          }
-          throw err;
-        }
-        toast('登录成功，已拉取 Key', 'ok');
+        throw err;
       }
-      el.remove();
-      await refreshAll(); render();
-    } catch (err) { toast(err.message, 'err'); }
-  };
+      toast('登录成功，已拉取 Key', 'ok');
+    }
+    el?.remove();
+    await refreshAll(); render();
+  } catch (err) { toast(err.message, 'err'); }
 }
 
 function addKeyDialog(stationId = null) {

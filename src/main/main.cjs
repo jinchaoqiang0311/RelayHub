@@ -200,6 +200,16 @@ function registerIpc() {
   handle('stations:loginRequirements', (p) => services.stations.loginRequirements(p.stationId));
   handle('stations:applySession', (p) => services.stations.applySession(p.stationId, p.session ?? {}).then(rebuildTrayOnce));
   handle('stations:browserLogin', (p) => browserLoginWindow(p.stationId));
+  handle('stations:updateProtocol', (p) => {
+    const st = services.store.findStation(p.id);
+    if (!st) throw new Error(`找不到中转站: ${p.id}`);
+    if (!['newapi', 'sub2api', 'anthropic', 'generic'].includes(p.protocol)) throw new Error(`未知协议: ${p.protocol}`);
+    st.protocol = p.protocol;
+    st.session = {};           // 协议变了旧会话必然失效，清掉
+    st.sessionInvalid = false;
+    st.sessionError = null;
+    return services.store.save().then(() => services.store.findStation(st.id));
+  });
   handle('stations:captureSession', (p) => captureLoginSession(p.stationId).then(rebuildTrayOnce));
 
   handle('deploy:run', (p) => services.deploy.deploy(p).then(rebuildTrayOnce));
@@ -339,8 +349,15 @@ async function browserLoginWindow(stationId) {
       height: 760,
       title: `登录 ${station.name} — 登录成功后自动同步到 RelayHub`,
       autoHideMenuBar: true,
+      alwaysOnTop: true, // 登录窗口不被主窗口遮挡
+      show: true,
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
+    win.show();
+    try { win.webContents.on('did-fail-load', (_e, code, desc, url) => logCrash('login-window-did-fail-load', `${code} ${desc} ${url}`)); } catch { /* ignore */ }
+    try { win.webContents.on('render-process-gone', (_e, details) => logCrash('login-window-render-gone', JSON.stringify(details))); } catch { /* ignore */ }
+    try { win.webContents.on('did-start-loading', () => logCrash('login-window-loading', 'started')); } catch { /* ignore */ }
+    try { win.webContents.on('did-finish-load', () => logCrash('login-window-loaded', win.webContents.getURL())); } catch { /* ignore */ }
     loginWinRef = { win, stationId };
 
     const finish = async (payload) => {

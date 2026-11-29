@@ -7,7 +7,7 @@ const CHANNELS = new Set([
   'stations:list', 'stations:add', 'stations:login', 'stations:refresh', 'stations:remove',
   'stations:addKey', 'stations:createToken', 'stations:verifyKey', 'stations:revealKey', 'stations:listModels', 'stations:probeModel',
   'stations:loginRequirements', 'stations:applySession', 'stations:browserLogin', 'stations:captureSession', 'stations:fetchPricing',
-  'stations:setRechargeRatio', 'stations:effectiveRatio',
+  'stations:setRechargeRatio', 'stations:effectiveRatio', 'stations:updateProtocol',
   'deploy:run', 'deploy:switch', 'deploy:remove', 'deploy:undo', 'deploy:journal',
   'entries:list', 'sync:run',
   'update:check', 'update:install',
