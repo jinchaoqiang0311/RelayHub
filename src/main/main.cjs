@@ -566,6 +566,8 @@ if (!gotLock) {
 } else {
   app.on('second-instance', () => { mainWindow ? (mainWindow.show(), mainWindow.focus()) : createWindow(); });
   app.whenReady().then(async () => {
+    // Chromium 辅助功能：让 UIA/读屏器能看到渲染层内容（System Windows 自动化测试依赖）
+    try { app.setAccessibilitySupportEnabled(true); } catch { /* ignore */ }
     await bootstrap();
     registerIpc();
     createWindow();
