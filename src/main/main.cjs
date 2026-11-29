@@ -2,6 +2,10 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, shell, nativeImage } = require('electron');
 const path = require('node:path');
 
+// Windows 任务栏/开始菜单按 AppUserModelId 显示产品名与图标；
+// 不设的话开发模式任务栏会显示成「Electron」
+try { app.setAppUserModelId('com.yg.relayhub'); } catch { /* ignore */ }
+
 let services = null;
 let mainWindow = null;
 let tray = null;
