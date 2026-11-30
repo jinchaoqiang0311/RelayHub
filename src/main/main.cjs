@@ -48,6 +48,48 @@ if (process.env.RELAYHUB_GPU !== '1') {
     features.add('NetworkServiceInProcess');
     app.commandLine.appendSwitch('enable-features', [...features].join(','));
   } catch { /* 忽略 */ }
+
+  // 代理活性检测：HTTP(S)_PROXY 指向本机端口但没人监听 → 该代理已死，
+  // 全部出站请求会 ECONNREFUSED（表现为「fetch failed」、站点无法登录）。
+  // 此时自动清掉进程内代理变量直连；WinINET 系统代理指向同一死端口时一并关闭。
+  (function checkProxyAlive() {
+    const net = require('node:net');
+    const seen = new Map(); // port -> { keys:[], val }
+    for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) {
+      const val = env[k] || '';
+      const m = /^http:\/\/(127\.0\.0\.1|localhost):(\d+)$/i.exec(val);
+      if (!m) continue;
+      const port = Number(m[2]);
+      if (!seen.has(port)) seen.set(port, { keys: [], val });
+      seen.get(port).keys.push(k);
+    }
+    for (const [port, info] of seen) {
+      const s = net.connect(port, '127.0.0.1');
+      s.setTimeout(1500);
+      let alive = false;
+      s.on('connect', () => { alive = true; s.destroy(); });
+      s.on('timeout', () => s.destroy());
+      s.on('error', () => {});
+      s.on('close', () => {
+        if (alive) return; // 代理活着，什么都不做
+        for (const key of info.keys) {
+          console.error(`[RelayHub] 代理 ${info.val}（端口 ${port}）无进程监听 → 本次运行绕过代理直连`);
+          delete env[key];
+          const lower = key.toLowerCase();
+          if (env[lower]) delete env[lower];
+        }
+        try {
+          // WinINET 系统代理指向同一死端口：关闭（Chromium 网络服务会读取）
+          const { execSync } = require('node:child_process');
+          const regVal = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer', { encoding: 'utf8' });
+          if (regVal.includes('127.0.0.1:' + port)) {
+            execSync('reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 0 /f', { stdio: 'ignore' });
+            console.error('[RelayHub] WinINET 系统代理指向同一死端口 → 已关闭 ProxyEnable（代理软件恢复后请在系统设置里重新开启）');
+          }
+        } catch { /* 查询失败就不动注册表 */ }
+      });
+    }
+  })();
 })();
 
 // —— 崩溃/异常留痕：写入 <userData>/crash.log，便于事后定位“窗口突然消失” ——
