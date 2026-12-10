@@ -811,7 +811,63 @@ export function createServices({ dataDir, cryptoProvider } = {}) {
     },
   };
 
-  async function load() { await store.load(); return facade; }
+  async function load() {
+    await store.load();
+    // 代理适配（CLI/GUI 共用）：HTTP(S)_PROXY 指向本机端口且有人监听时，
+    // 给 undici 全局 fetch 设 ProxyAgent（CONNECT 隧道）——env 代理默认的
+    // 「HTTP 直发」实现会被部分代理 RST，表现为全站 fetch failed。
+    // env 无代理时回退读 WinINET 系统代理（ProxyServer）——用户常只设系统代理。
+    // 无人监听（代理没开）→ 清掉代理变量直连，避免 ECONNREFUSED。
+    try {
+      const env = process.env;
+      const targets = [];
+      for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) {
+        const val = env[k] || '';
+        const m = /^http:\/\/(127\.0\.0\.1|localhost):(\d+)$/i.exec(val);
+        if (m) targets.push({ key: k, val, port: Number(m[2]) });
+      }
+      // env 没有 → 读 WinINET 用户级系统代理
+      if (!targets.length) {
+        try {
+          const { execSync } = await import('node:child_process');
+          const regVal = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer', { encoding: 'utf8' });
+          const m = /127\.0\.0\.1:(\d+)/.exec(regVal);
+          const enabled = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable', { encoding: 'utf8' }).includes('0x1');
+          if (m && enabled) {
+            const val = 'http://127.0.0.1:' + m[1];
+            targets.push({ key: 'HTTP_PROXY', val, port: Number(m[1]) });
+            env.HTTP_PROXY = val;
+            env.HTTPS_PROXY = val;
+          }
+        } catch { /* 读取失败就当无代理 */ }
+      }
+      const undici = await import('undici').catch(() => null);
+      const net = await import('node:net');
+      for (const t of targets) {
+        const alive = await new Promise((resolve) => {
+          const s = net.connect(t.port, '127.0.0.1');
+          s.setTimeout(1500);
+          s.on('connect', () => { s.destroy(); resolve(true); });
+          s.on('timeout', () => { s.destroy(); resolve(false); });
+          s.on('error', () => resolve(false));
+          s.on('close', () => resolve(false));
+        });
+        if (alive && undici?.ProxyAgent) {
+          undici.setGlobalDispatcher(new undici.ProxyAgent(t.val));
+          console.error(`[RelayHub] 全局 fetch 走 CONNECT 隧道代理 ${t.val}`);
+        } else if (!alive) {
+          for (const key of targets.filter((x) => x.port === t.port).map((x) => x.key)) {
+            delete env[key];
+            const lower = key.toLowerCase();
+            if (env[lower]) delete env[lower];
+          }
+          console.error(`[RelayHub] 代理 127.0.0.1:${t.port} 无监听 → 绕过代理直连`);
+        }
+        break; // 所有 key 指向同一端口，测一次即可
+      }
+    } catch { /* 代理适配失败不影响主流程 */ }
+    return facade;
+  }
 
   return facade;
 }

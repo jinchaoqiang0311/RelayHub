@@ -71,13 +71,49 @@ if (process.env.RELAYHUB_GPU !== '1') {
       s.on('timeout', () => s.destroy());
       s.on('error', () => {});
       s.on('close', () => {
-        if (alive) return; // 代理活着，什么都不做
+        if (alive) {
+          // 代理活着：undici 全局 fetch 的 env 代理实现是「HTTP 直发」而非 CONNECT 隧道，
+          // 某些代理（如 tokenshop 场景）会 RST 连接 → fetch failed。
+          // 显式设 ProxyAgent 走 CONNECT 隧道（与 curl 行为一致）。
+          try {
+            let undiciMod = null;
+            try { undiciMod = require('undici'); } catch { /* 打包环境无根级 undici */ }
+            if (!undiciMod) {
+              // 开发环境：pnpm 的传递依赖在 .pnpm 下
+              const cand = require('node:path').join(__dirname, '..', '..', 'node_modules', '.pnpm', 'undici@6.29.1', 'node_modules', 'undici');
+              try { undiciMod = require(cand); } catch { /* 找不到就保持默认 */ }
+            }
+            if (!undiciMod) throw new Error('undici 模块不可得');
+            const { ProxyAgent, setGlobalDispatcher } = undiciMod;
+            setGlobalDispatcher(new ProxyAgent(info.val));
+            console.error(`[RelayHub] 全局 fetch 已走 CONNECT 隧道代理 ${info.val}`);
+          } catch (err) {
+            console.error('[RelayHub] ProxyAgent 设置失败（undici 不可得，保持默认）:', err.message);
+          }
+          return;
+        }
         for (const key of info.keys) {
           console.error(`[RelayHub] 代理 ${info.val}（端口 ${port}）无进程监听 → 本次运行绕过代理直连`);
           delete env[key];
           const lower = key.toLowerCase();
           if (env[lower]) delete env[lower];
         }
+        try {
+          // Chromium 网络栈在启动时快照了代理设置（env + WinINET），清 env 不影响已初始化的
+          // resolver → 主进程 fetch 仍会走死代理。显式给所有 session 设 direct 代理。
+          const { session } = require('electron');
+          const setDirect = async () => {
+            try {
+              await session.defaultSession.setProxy({ mode: 'direct' });
+              console.error('[RelayHub] Chromium 网络栈已强制直连（绕过死代理）');
+            } catch { /* ignore */ }
+          };
+          setDirect();
+          // whenReady 后再设一次（defaultSession 在 ready 前可能未完全可用）
+          if (typeof app.whenReady === 'function') {
+            app.whenReady().then(setDirect).catch(() => {});
+          }
+        } catch { /* ignore */ }
         try {
           // WinINET 系统代理指向同一死端口：关闭（Chromium 网络服务会读取）
           const { execSync } = require('node:child_process');
@@ -487,8 +523,11 @@ async function browserLoginWindow(stationId) {
       if (scan?.jwt || scan?.authToken) {
         try {
           const v = await services.stations.verifySession(stationId, { accessToken: scan.jwt ?? scan.authToken, userId: scan.userId ?? null });
+          logCrash('login-window-token-scan', `token=${Boolean(scan.jwt ?? scan.authToken)} verifyOk=${Boolean(v?.ok)}`);
           if (v.ok) return finish({ accessToken: v.accessToken ?? scan.jwt ?? scan.authToken, userId: v.userId ?? scan.userId, username: v.username, refreshToken: v.refreshToken ?? scan.refreshToken ?? null });
-        } catch { /* 下一轮 */ }
+        } catch (err) {
+          logCrash('login-window-token-scan', `token=${Boolean(scan.jwt ?? scan.authToken)} verifyThrow=${String(err.message ?? err).slice(0, 120)}`);
+        }
       }
 
       // new-api 系：拿到会话 cookie 后主动用 refresh 端点验证（唯一确凿证据）
