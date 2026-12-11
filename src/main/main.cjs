@@ -85,7 +85,7 @@ if (process.env.RELAYHUB_GPU !== '1') {
             }
             if (!undiciMod) throw new Error('undici 模块不可得');
             const { ProxyAgent, setGlobalDispatcher } = undiciMod;
-            setGlobalDispatcher(new ProxyAgent(info.val));
+            setGlobalDispatcher(new ProxyAgent({ uri: info.val, connectTimeout: 30000, headersTimeout: 120000, bodyTimeout: 120000 }));
             console.error(`[RelayHub] 全局 fetch 已走 CONNECT 隧道代理 ${info.val}`);
           } catch (err) {
             console.error('[RelayHub] ProxyAgent 设置失败（undici 不可得，保持默认）:', err.message);

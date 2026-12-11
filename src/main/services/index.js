@@ -853,7 +853,7 @@ export function createServices({ dataDir, cryptoProvider } = {}) {
           s.on('close', () => resolve(false));
         });
         if (alive && undici?.ProxyAgent) {
-          undici.setGlobalDispatcher(new undici.ProxyAgent(t.val));
+          undici.setGlobalDispatcher(new undici.ProxyAgent({ uri: t.val, connectTimeout: 30000, headersTimeout: 120000, bodyTimeout: 120000 }));
           console.error(`[RelayHub] 全局 fetch 走 CONNECT 隧道代理 ${t.val}`);
         } else if (!alive) {
           for (const key of targets.filter((x) => x.port === t.port).map((x) => x.key)) {
