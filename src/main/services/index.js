@@ -210,7 +210,7 @@ export function createServices({ dataDir, cryptoProvider } = {}) {
     async refresh(id) {
       const station = store.findStation(id);
       if (!station) throw new Error(`找不到中转站: ${id}`);
-      const client = clientFor(station);
+      let client = clientFor(station); // let：401 自动重登后需重建客户端
 
       // 会话失效标记：失败时置位，UI 据此露出「重新登录」按钮
       const markInvalid = async (msg) => {
@@ -229,6 +229,7 @@ export function createServices({ dataDir, cryptoProvider } = {}) {
 
       if (station.protocol === 'newapi' || station.protocol === 'sub2api') {
         const authed = Boolean(station.session?.cookie || station.session?.accessToken);
+        let client = clientFor(station); // let：401 自动重登后需重建客户端
         let [self, tokens] = await Promise.all([
           client.self().catch(() => null),
           client.listTokens().catch(() => []),
@@ -299,7 +300,16 @@ export function createServices({ dataDir, cryptoProvider } = {}) {
           // Sub2API：余额与额度本身即 USD，客户端已标准化
           if (self) {
             station.balance = { usd: self.balance, frozen: self.frozenBalance };
-            station.session = { ...station.session, userId: self.id ?? station.session.userId };
+            // 关键：authedRequest 自动 refresh 后新 token 对只存在 client 内存里，
+            // 必须回写持久层——否则进程重启后用已作废的一次性 refreshToken，
+            // 永久失效死循环。
+            station.session = {
+              ...station.session,
+              userId: self.id ?? station.session.userId,
+              ...(client.session?.accessToken ? { accessToken: client.session.accessToken } : {}),
+              ...(client.session?.refreshToken ? { refreshToken: client.session.refreshToken } : {}),
+              ...(client.session?.cookie ? { cookie: client.session.cookie } : {}),
+            };
           }
           station.keys = tokens;
         }
