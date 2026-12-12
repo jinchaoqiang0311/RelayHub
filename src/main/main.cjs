@@ -35,7 +35,7 @@ function resolveAsset(name) {
 if (process.env.RELAYHUB_GPU !== '1') {
   try { app.disableHardwareAcceleration(); } catch { /* 忽略 */ }
 }
-(function hardenNetwork() {
+(function hardenNetwork() { if (process.env.RELAYHUB_SKIP_HARDEN) { return; }
   const env = process.env;
   const upper = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY'];
   for (const k of upper) {
@@ -52,7 +52,7 @@ if (process.env.RELAYHUB_GPU !== '1') {
   // 代理活性检测：HTTP(S)_PROXY 指向本机端口但没人监听 → 该代理已死，
   // 全部出站请求会 ECONNREFUSED（表现为「fetch failed」、站点无法登录）。
   // 此时自动清掉进程内代理变量直连；WinINET 系统代理指向同一死端口时一并关闭。
-  (function checkProxyAlive() {
+  (function checkProxyAlive() { if (process.env.RELAYHUB_SKIP_HARDEN) { return; }
     const net = require('node:net');
     const seen = new Map(); // port -> { keys:[], val }
     for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) {
@@ -471,11 +471,27 @@ async function browserLoginWindow(stationId) {
       if (pollTimer) clearInterval(pollTimer);
       loginWinRef = null;
       // 用户手动关窗：cookie 仍在默认 session 里（窗口销毁不影响 session），尽力抓一次
+      // Sub2API 站走 localStorage token 而非 cookie——关窗兜底同样抓 localStorage
       try {
+        const scanLast = await win.webContents.executeJavaScript(`(() => {
+          const out = { authToken: null, refreshToken: null };
+          try {
+            const v1 = window.localStorage.getItem('auth_token');
+            const v2 = window.localStorage.getItem('refresh_token');
+            if (v1 && v1.length > 20) out.authToken = v1;
+            if (v2 && v2.length > 20) out.refreshToken = v2;
+          } catch {}
+          return out;
+        })()`).catch(() => null);
+        if (scanLast?.authToken) {
+          const applyResult = await services.stations.applySession(stationId, { accessToken: scanLast.authToken, refreshToken: scanLast.refreshToken ?? null }).catch(() => null);
+          resolve({ accessToken: scanLast.authToken, applied: Boolean(applyResult), cancelled: !applyResult });
+          return;
+        }
         let cookies = [];
         try { cookies = await require('electron').session.defaultSession.cookies.get({ url: station.baseUrl }); } catch { /* ignore */ }
         const cookieStr = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-        if (cookieStr) {
+        if (cookieStr && station.protocol !== 'sub2api') {
           const applyResult = await services.stations.applySession(stationId, { cookie: cookieStr }).catch(() => null);
           resolve({ cookie: cookieStr, applied: Boolean(applyResult), cancelled: !applyResult });
           return;

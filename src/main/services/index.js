@@ -162,6 +162,11 @@ export function createServices({ dataDir, cryptoProvider } = {}) {
     async applySession(id, session = {}) {
       const station = store.findStation(id);
       if (!station) throw new Error(`找不到中转站: ${id}`);
+      // 协议会话隔离：Sub2API 站不接受 new-api 形态的 cookie-only 会话
+      // （cookie 是其它协议残留，写入后 accessToken 仍为空 → 永远 401）
+      if (station.protocol === 'sub2api' && !session.accessToken && session.cookie) {
+        throw new Error('该站点是 Sub2API 协议，网页登录未抓到 token——请在登录窗口里完成登录后重试');
+      }
       station.session = {
         ...station.session,
         ...(session.cookie ? { cookie: session.cookie } : {}),
