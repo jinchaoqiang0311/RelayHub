@@ -5,6 +5,7 @@ const targets = [
   '../src/main/services/store.js',
   '../src/main/services/deploy.js',
   '../src/main/services/writeOps.js',
+  '../src/main/services/view.js',
   '../src/main/services/index.js',
   '../src/main/agents/io.js',
   '../src/main/agents/claude.js',

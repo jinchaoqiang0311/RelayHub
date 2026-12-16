@@ -144,7 +144,7 @@ function renderStations() {
     const warns = (s.warnings ?? []).map((w) => `<span class="badge warn">${esc(w.text)}</span>`).join(' ');
     const invalid = Boolean(s.sessionInvalid);
     const canLogin = LOGIN_PROTOCOLS.includes(s.protocol);
-    const hasSession = Boolean(s.session?.cookie || s.session?.accessToken);
+    const hasSession = Boolean(s.hasSession);
     return `
     <div class="card"${invalid ? ' style="border-color:#7a2b2b"' : ''}>
       <div class="spread">
