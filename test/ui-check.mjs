@@ -69,5 +69,20 @@ const wrapCount = (js.match(/table-wrap/g) || []).length;
 if (wrapCount < 2) fail(`表格滚动容器不足（找到 ${wrapCount} 处）`);
 else ok(`表格滚动容器 ${wrapCount} 处（密集数据可扫描）`);
 
+// 10) 元素 id 唯一（重复 id 会让事件只绑到第一个元素：设置页「保存」曾中招）
+for (const [name, src] of [['app.js', js], ['index.html', html]]) {
+  const ids = [...src.matchAll(/\sid="([^"$]+)"/g)].map((m) => m[1]);
+  const seen = new Map();
+  for (const id of ids) seen.set(id, (seen.get(id) ?? 0) + 1);
+  const dups = [...seen].filter(([, c]) => c > 1).map(([id, c]) => `${id}×${c}`);
+  if (dups.length) fail(`${name} 存在重复 id：${dups.join(', ')}`);
+  else ok(`${name} 元素 id 唯一（${ids.length} 个）`);
+}
+
+// 11) 设置页每个可编辑分区都必须有自己的保存按钮，且都被绑定
+const saveIds = [...new Set([...js.matchAll(/id="(btn-save-[a-z0-9-]+)"/g)].map((m) => m[1]))];
+if (saveIds.length < 3) fail(`设置页保存按钮不足（${saveIds.length} 个：${saveIds.join(', ')}）`);
+else ok(`设置页保存按钮 ${saveIds.length} 个：${saveIds.join(', ')}`);
+
 console.log(failed ? `\nUI-CHECK 失败 ${failed} 项` : '\nUI-CHECK OK — 设计系统令牌/对比度/无障碍全部通过');
 process.exit(failed ? 1 : 0);

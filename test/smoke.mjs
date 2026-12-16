@@ -12,6 +12,7 @@ fs.rmSync(TMP, { recursive: true, force: true });
 fs.mkdirSync(path.join(TMP, 'claude'), { recursive: true });
 fs.mkdirSync(path.join(TMP, 'codex'), { recursive: true });
 fs.mkdirSync(path.join(TMP, 'gemini'), { recursive: true });
+for (const id of ['grok', 'openclaw', 'hermes']) fs.mkdirSync(path.join(TMP, id), { recursive: true });
 
 const services = await createServices().load();
 const { store, deploy, stations } = services;
@@ -75,13 +76,35 @@ assert.equal(claudeDoc3.model, 'keep-me');
 const undo = await deploy.undo();
 assert.equal(undo.ok, true);
 
-// 8) 加密存储往返
+// 8) 实验适配器最小往返：grok / openclaw / hermes（写入 provider → 剥离不残留）
+const EXPERIMENTAL = [
+  { id: 'grok', file: 'config.toml', seed: 'theme = "dark"\n', marker: 'theme = "dark"' },
+  { id: 'openclaw', file: 'openclaw.json', seed: JSON.stringify({ models: { providers: { mine: { baseUrl: 'https://keep.test' } } } }, null, 2) + '\n', marker: 'https://keep.test' },
+  { id: 'hermes', file: 'config.yaml', seed: 'other: keep\n', marker: 'other: keep' },
+];
+for (const c of EXPERIMENTAL) {
+  const dir = path.join(TMP, c.id);
+  const file = path.join(dir, c.file);
+  fs.writeFileSync(file, c.seed);
+  const r = await deploy.deploy({ agentId: c.id, stationId: station.id, keyId, model: 'test-model', overrideDir: dir });
+  const written = fs.readFileSync(file, 'utf8');
+  assert.match(written, /relayhub_/, `${c.id} 未写入 provider`);
+  assert.match(written, /sk-test-1234567890abcdef/, `${c.id} 未写入 Key`);
+  assert.ok(written.includes(c.marker), `${c.id} 覆盖掉了用户原有配置`);
+  await deploy.remove(c.id, r.entry.id);
+  const stripped = fs.readFileSync(file, 'utf8');
+  assert.ok(!stripped.includes('relayhub_'), `${c.id} 剥离后仍残留 provider`);
+  assert.ok(!stripped.includes('sk-test-1234567890abcdef'), `${c.id} 剥离后仍残留 Key`);
+  assert.ok(stripped.includes(c.marker), `${c.id} 剥离时误删了用户配置`);
+}
+
+// 9) 加密存储往返
 await store.save();
 const store2 = await createServices().load();
 const sk = store2.store.findStation(station.id).keys.find((k) => k.id === keyId);
 assert.equal(sk.key, 'sk-test-1234567890abcdef', '加密后能正确解出 Key');
 
-console.log('SMOKE OK — 8 项断言全部通过');
+console.log('SMOKE OK — 9 项断言全部通过');
 console.log('agent 探测（真实机器，只读）：');
 for (const a of await services.agents.probeAll()) {
   console.log(`  ${a.dirExists ? '✓' : '×'} ${a.id.padEnd(9)} ${a.dir}`);
