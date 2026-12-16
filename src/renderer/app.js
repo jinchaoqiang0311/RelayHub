@@ -255,13 +255,13 @@ function renderSettings() {
     <p class="muted">含义：充多少人民币得 1 美元额度。例：充 1.25 元得 $1 额度 → 填 1.25。到手价 = 官方USD价 × 分组倍率 × 充值比例（汇率强制 1:1）。留空则价格表不显示人民币列。</p>
     <label class="field">全局充值比例（元/$，可被单站点覆盖）</label>
     <input type="number" id="set-rr" step="0.05" min="0.1" value="${esc(state.settings.rechargeRatio ?? '')}" style="max-width:140px" />
-    <div class="row" style="margin-top:10px"><button class="btn primary" id="btn-save-settings2">保存</button></div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" id="btn-save-rr">保存</button></div>
   </section>
   <section class="card">
     <h3>备份保留</h3>
     <label class="field">每个配置文件保留的备份份数</label>
     <input type="number" id="set-keep" min="1" max="200" value="${esc(state.settings.backupKeep ?? 20)}" style="max-width:120px" />
-    <div class="row" style="margin-top:10px"><button class="btn primary" id="btn-save-settings2">保存</button></div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" id="btn-save-keep">保存</button></div>
   </section>
   <section class="card">
     <h3>数据与备份</h3>
@@ -287,7 +287,7 @@ function renderSettings() {
         <div class="muted" style="font-family:var(--font-mono)">多中转站 · 一键下发 Key</div>
       </div>
     </div>
-    <p class="muted" style="margin-top:10px">RelayHub v0.18.5 — 多中转站 API Key 管理器。每个 Agent 的写入均为 additive 合并，保留你原有的其它配置；覆盖前自动备份并校验文件指纹。</p>
+    <p class="muted" style="margin-top:10px">RelayHub v${esc(state.settings.appVersion ?? '')} — 多中转站 API Key 管理器。每个 Agent 的写入均为 additive 合并，保留你原有的其它配置；覆盖前自动备份并校验文件指纹。</p>
     <div class="row" style="margin-top:8px">
       <button class="btn" id="btn-check-update">检查更新</button>
       <span class="muted" id="update-hint">自动更新走 GitHub Releases（启动 / 每 6 小时检查一次，下载后重启即装）</span>
@@ -1421,7 +1421,8 @@ function render() {
   }
   if (state.view === 'settings') {
     $('#btn-save-settings').onclick = saveSettings;
-    $('#btn-save-settings2').onclick = saveSettings;
+    $('#btn-save-rr').onclick = saveSettings;
+    $('#btn-save-keep').onclick = saveSettings;
     $('#btn-sync-now').onclick = async () => {
       toast('正在同步…');
       const s = await api('sync:run');

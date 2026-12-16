@@ -352,7 +352,7 @@ function registerIpc() {
     return out;
   });
 
-  ipcHandle('settings:get', () => services.store.state.settings);
+  ipcHandle('settings:get', () => ({ ...services.store.state.settings, appVersion: app.getVersion() }));
   ipcHandle('settings:set', (p) => {
     services.store.state.settings = { ...services.store.state.settings, ...p };
     return services.store.save();
