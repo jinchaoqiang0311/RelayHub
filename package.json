@@ -85,7 +85,7 @@
         }
       ],
       "category": "public.app-category.utilities",
-      "icon": "build/icon.ico",
+      "icon": "assets/icon-512.png",
       "hardenedRuntime": true,
       "notarize": true,
       "entitlements": "build/entitlements.mac.plist"
