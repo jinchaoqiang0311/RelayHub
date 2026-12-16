@@ -145,6 +145,9 @@ export function createDeployService({ store, dataDir, backupRoot }) {
       if (!entry) throw new Error(`找不到入口: ${entryId}`);
       const dir = resolveAgentDirFor(agentId, { override: entry.overrideDir });
       const live = await adapter.readLive(dir);
+      // 配置解析失败时 stripOps 会返回空数组 → 静默「删了入口但没剥路由」，
+      // 留下一条指向已删除入口的悬挂 Key。这里与 applyEntry 保持同样的严格校验。
+      if (live.parseError) throw new Error(`${meta.name} 现有配置解析失败（${live.parseError}），请手动检查 ${live.path}`);
       const ops = adapter.stripOps(live, { entryKey: entryKey(entryId) });
       const written = await writeOps(agentId, live, ops, { journalTag: `remove:${entryId}` });
       agentStore.entries = agentStore.entries.filter((e) => e.id !== entryId);

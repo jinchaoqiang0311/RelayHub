@@ -6,7 +6,11 @@ const state = { view: 'dashboard', stations: [], agents: [], entries: {}, settin
 
 async function api(channel, payload) {
   const res = await window.relayhub.invoke(channel, payload);
-  if (!res?.ok) throw new Error(res?.error || '未知错误');
+  if (!res?.ok) {
+    const err = new Error(res?.error || '未知错误');
+    err.code = res?.code ?? null;
+    throw err;
+  }
   return res.data;
 }
 
@@ -1340,8 +1344,22 @@ async function onMainClick(e) {
       }
     }
     if (act === 'delstation') {
+      const id = btn.dataset.id;
       if (!confirm('删除这个中转站及保存的 Key？')) return;
-      await api('stations:remove', { id: btn.dataset.id }); await refreshAll(); render();
+      try {
+        await api('stations:remove', { id });
+      } catch (err) {
+        if (err.code !== 'E_STATION_IN_USE') { toast(err.message, 'err'); return; }
+        // 站点仍被入口引用：主进程拒绝并回传影响数，这里二次确认后再级联剥离
+        if (!confirm(`${err.message}\n\n继续删除会同时移除这些入口，并从对应 Agent 配置文件里剥离路由（可撤销）。确定继续？`)) return;
+        const r = await api('stations:remove', { id, confirm: true });
+        if (r?.failed?.length) {
+          toast(`站点已删除，但有 ${r.failed.length} 个入口剥离失败：${r.failed.map((f) => `${f.agentId}/${f.name}`).join('、')}（请到该 Agent 页手动移除）`, 'err');
+        } else {
+          toast(`已删除站点与 ${r?.affected ?? 0} 个入口`, 'ok');
+        }
+      }
+      await refreshAll(); render();
     }
     if (act === 'addkey') addKeyDialog(btn.dataset.id);
     if (act === 'probe') probeModelDialog(btn.dataset.id);

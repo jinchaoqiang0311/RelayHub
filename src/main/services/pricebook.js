@@ -191,6 +191,17 @@ export function markStationError(book, station, message) {
   book.updatedAt = new Date().toISOString();
 }
 
+/**
+ * 删除某站点在本地价格库中的全部条目（站点被删除时级联清理）。
+ * 返回是否真的删掉了内容——没内容时调用方不必重写文件。
+ */
+export function removeStation(book, stationId) {
+  if (!book?.stations || !book.stations[stationId]) return false;
+  delete book.stations[stationId];
+  book.updatedAt = new Date().toISOString();
+  return true;
+}
+
 /** 扁平化所有条目 */
 export function flatten(book) {
   const out = [];

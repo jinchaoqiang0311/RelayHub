@@ -312,7 +312,7 @@ function registerIpc() {
   ipcHandle('stations:add', (p) => services.stations.add(p).then(rebuildTrayOnce));
   ipcHandle('stations:login', (p) => services.stations.login(p.id, p).then(rebuildTrayOnce));
   ipcHandle('stations:refresh', (p) => services.stations.refresh(p.id).then(rebuildTrayOnce));
-  ipcHandle('stations:remove', (p) => services.stations.remove(p.id).then(rebuildTrayOnce));
+  ipcHandle('stations:remove', (p) => services.stations.remove(p.id, { confirm: Boolean(p.confirm) }).then(rebuildTrayOnce));
   ipcHandle('stations:addKey', (p) => services.stations.addKey(p).then(rebuildTrayOnce));
   ipcHandle('stations:createToken', (p) => services.stations.createToken(p.id, p).then(rebuildTrayOnce));
   ipcHandle('stations:verifyKey', (p) => services.stations.verifyKey(p.id, p.keyId, p));

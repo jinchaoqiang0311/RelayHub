@@ -1,12 +1,12 @@
 // 服务枢纽：CLI 与 Electron 共用（不 import electron，保证 CLI 可独立运行）
 import path from 'node:path';
-import { AGENT_IDS } from '../../shared/constants.js';
+import { AGENT_IDS, AGENT_META } from '../../shared/constants.js';
 import { createStore, cliCrypto, electronCrypto } from './store.js';
 import { createDeployService } from './deploy.js';
 import { createSyncService } from './sync.js';
 import { clientFor, validateSkKey, probeProtocol, isMaskedKey, localizeLoginError, localizeStationError } from '../relays/index.js';
 import { getOfficialPriceTable } from './priceTable.js';
-import { readBook, writeBook, upsertStation, markStationError, query as queryBook, flatten } from './pricebook.js';
+import { readBook, writeBook, upsertStation, markStationError, query as queryBook, flatten, removeStation } from './pricebook.js';
 import { probeAllAgents, probeAgent } from '../agents/index.js';
 
 export function defaultDataDir() {
@@ -126,10 +126,45 @@ export function createServices({ dataDir, cryptoProvider } = {}) {
       return station;
     },
 
-    async remove(id) {
+    /**
+     * 删除中转站。被 Agent 入口引用时必须 confirm：
+     * 直接删站点会在配置文件里留下指向空 Key 的悬挂路由，所以先逐个 deploy.remove 剥离，
+     * 再删站点，最后清理价格库里的该站点数据。
+     */
+    async remove(id, { confirm = false } = {}) {
+      const station = store.findStation(id);
+      if (!station) return { ok: false, affected: 0, deleted: [], failed: [] };
+      const users = [];
+      for (const agentId of AGENT_IDS) {
+        for (const entry of store.state.agents?.[agentId]?.entries ?? []) {
+          if (entry.stationId === id) users.push({ agentId, entryId: entry.id, name: entry.name });
+        }
+      }
+      if (users.length && !confirm) {
+        const detail = users.map((u) => `${AGENT_META[u.agentId]?.name ?? u.agentId}「${u.name}」`).join('、');
+        const err = new Error(`「${station.name}」仍被 ${users.length} 个入口引用（${detail}）：删除会留下悬挂路由，请确认后重试`);
+        err.code = 'E_STATION_IN_USE';
+        err.affected = users.length;
+        err.entries = users;
+        throw err;
+      }
+      const deleted = [];
+      const failed = [];
+      for (const u of users) {
+        try {
+          await deploy.remove(u.agentId, u.entryId);
+          deleted.push(u);
+        } catch (err) {
+          failed.push({ ...u, error: String(err.message ?? err) });
+        }
+      }
       const ok = store.removeStation(id);
+      try {
+        const book = await readBook(dir);
+        if (removeStation(book, id)) await writeBook(dir, book);
+      } catch { /* 价格库清理失败不阻塞删站 */ }
       await store.save();
-      return ok;
+      return { ok, affected: users.length, deleted, failed };
     },
 
     async login(id, { username, password, turnstileToken } = {}) {
