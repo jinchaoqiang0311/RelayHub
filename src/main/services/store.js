@@ -2,34 +2,65 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-const SECRET_FIELDS = new Set(['password', 'token', 'apiKey', 'accessToken', 'cookie']);
+const SESSION_SECRETS = new Set(['cookie', 'accessToken', 'refreshToken', 'token', 'apiKey']);
+const STATION_SECRETS = new Set(['password', 'accessToken', 'refreshToken', 'token', 'apiKey']);
 
-function encryptShallow(crypto, obj) {
-  const out = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (SECRET_FIELDS.has(k) && typeof v === 'string' && v) {
-      out[k] = crypto ? crypto.encrypt(v) : { __plain: true, v };
-    } else if (v && typeof v === 'object' && !Array.isArray(v)) {
-      out[k] = encryptShallow(crypto, v);
-    } else {
-      out[k] = v;
-    }
+/**
+ * 敏感字段按「路径白名单」判定，而不是按字段名——因为 station.pricing.models[].rows[].key
+ * 存的是分组名（'官方'/'vip'），字段名叫 key 但绝不是密钥。
+ * 约定：
+ *   stations[i].password / .accessToken / .refreshToken / .token / .apiKey
+ *   stations[i].session.<cookie|accessToken|refreshToken|token|apiKey>
+ *   stations[i].keys[j].key
+ *   agents.<id>.entries[j].rawKey
+ */
+function isSecretPath(segs) {
+  if (segs.length === 0) return false;
+  if (segs[0] === 'stations') {
+    if (segs.length === 3) return STATION_SECRETS.has(segs[2]);
+    if (segs.length === 4 && segs[2] === 'session') return SESSION_SECRETS.has(segs[3]);
+    if (segs.length === 5 && segs[2] === 'keys') return segs[4] === 'key';
+    return false;
   }
-  return out;
+  if (segs[0] === 'agents') {
+    return segs.length === 5 && segs[2] === 'entries' && segs[4] === 'rawKey';
+  }
+  return false;
 }
 
-function decryptShallow(crypto, obj) {
-  const out = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (SECRET_FIELDS.has(k) && v && typeof v === 'object' && !Array.isArray(v)) {
-      out[k] = v.__plain ? v.v : crypto.decrypt(v);
-    } else if (v && typeof v === 'object' && !Array.isArray(v)) {
-      out[k] = decryptShallow(crypto, v);
-    } else {
-      out[k] = v;
-    }
+function isBox(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+    && (v.__enc === true || v.__obf === true || v.__plain === true);
+}
+
+/** 递归入库：命中路径白名单的字符串加密成密封箱；数组与对象都继续下钻 */
+function encryptDeep(crypto, value, segs = []) {
+  if (Array.isArray(value)) return value.map((v, i) => encryptDeep(crypto, v, [...segs, i]));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = encryptDeep(crypto, v, [...segs, k]);
+    return out;
   }
-  return out;
+  if (typeof value === 'string' && value && isSecretPath(segs)) {
+    return crypto ? crypto.encrypt(value) : { __plain: true, v: value };
+  }
+  return value;
+}
+
+/** 递归出库：识别密封箱（不依赖路径，便于历史/迁移文件）并原样还原其余字段 */
+function decryptDeep(crypto, value) {
+  if (isBox(value)) {
+    if (value.__plain) return value.v;
+    if (!crypto) return null; // 无解密能力（DPAPI 不可用）时宁可置空，也不把密文当明文用
+    return crypto.decrypt(value);
+  }
+  if (Array.isArray(value)) return value.map((v) => decryptDeep(crypto, v));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = decryptDeep(crypto, v);
+    return out;
+  }
+  return value;
 }
 
 export function createStore(dataDir, cryptoProvider) {
@@ -42,8 +73,8 @@ export function createStore(dataDir, cryptoProvider) {
     try {
       const doc = JSON.parse(text);
       state.version = doc.version ?? 1;
-      state.stations = (doc.stations ?? []).map((s) => ({ ...s, ...decryptShallow(cryptoProvider, s) }));
-      state.agents = doc.agents ?? {};
+      state.stations = (doc.stations ?? []).map((s) => decryptDeep(cryptoProvider, s));
+      state.agents = decryptDeep(cryptoProvider, doc.agents ?? {});
       state.settings = { ...state.settings, ...(doc.settings ?? {}) };
     } catch (err) {
       throw new Error(`存储文件损坏：${file}（${err.message}）`);
@@ -54,8 +85,8 @@ export function createStore(dataDir, cryptoProvider) {
   async function save() {
     const doc = {
       version: 1,
-      stations: state.stations.map((s) => encryptShallow(cryptoProvider, s)),
-      agents: state.agents,
+      stations: state.stations.map((s, i) => encryptDeep(cryptoProvider, s, ['stations', i])),
+      agents: encryptDeep(cryptoProvider, state.agents, ['agents']),
       settings: state.settings,
     };
     await fsp.mkdir(dataDir, { recursive: true });
