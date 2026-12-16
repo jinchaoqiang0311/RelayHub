@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { AGENT_META } from '../../shared/constants.js';
 import { adapterFor, resolveAgentDirFor } from '../agents/index.js';
-import { readText, sha256, journalList, journalUndo } from './fsutils.js';
+import { readText, sha256, journalList, journalUndo, journalMarkUndone } from './fsutils.js';
 import { applyOps } from './writeOps.js';
 import { runningAgents } from './procs.js';
 import { clientFor, isMaskedKey } from '../relays/index.js';
@@ -153,18 +153,19 @@ export function createDeployService({ store, dataDir, backupRoot }) {
       return { written, hint: meta.hint };
     },
 
-    /** 撤销最近一笔写操作 */
+    /** 撤销最近一笔写操作（记录以墓碑追加上去，不重写历史日志） */
     async undo() {
       const records = await journalList(dataDir, 200);
       const rec = records.find((r) => !r.undone);
       if (!rec) return { ok: false, message: '没有可撤销的写入' };
-      const ok = await journalUndo(dataDir, rec);
-      rec.undone = ok;
-      const { writeFile } = await import('node:fs/promises');
-      const jPath = path.join(dataDir, 'journal.jsonl');
-      const all = records.slice().reverse().map((r) => JSON.stringify(r)).join('\n') + '\n';
-      await writeFile(jPath, all, 'utf8');
-      return ok ? { ok: true, undone: rec } : { ok: false, message: '备份文件缺失，撤销失败' };
+      const ok = await journalUndo(dataDir, rec).catch((err) => {
+        // 撤销本身也做指纹校验：文件已被用户/CLI 改过时不覆盖，宁可失败也不吞掉改动
+        if (err.code === 'E_CONCURRENT_MODIFY') return null;
+        throw err;
+      });
+      if (!ok) return { ok: false, code: 'E_CONCURRENT_MODIFY', message: '目标文件已被外部修改：撤销会覆盖现有改动，已放弃（可从备份目录手动恢复）' };
+      await journalMarkUndone(dataDir, rec.id);
+      return { ok: true, undone: { ...rec, undone: true } };
     },
 
     journal: () => journalList(dataDir, 50),

@@ -118,12 +118,39 @@ export async function journalAppend(dataDir, record) {
   await fsp.appendFile(journalPath(dataDir), JSON.stringify(record) + '\n', 'utf8');
 }
 
-export async function journalList(dataDir, limit = 100) {
+/** 逐行读取（正序）；损坏行跳过；无 id 的历史记录用行号合成稳定 id */
+async function journalReadAll(dataDir) {
   let text;
   try { text = await fsp.readFile(journalPath(dataDir), 'utf8'); } catch { return []; }
-  return text.trim().split('\n').filter(Boolean).slice(-limit).map((l) => {
-    try { return JSON.parse(l); } catch { return null; }
-  }).filter(Boolean).reverse();
+  const out = [];
+  text.split('\n').forEach((line, i) => {
+    if (!line.trim()) return;
+    try {
+      const rec = JSON.parse(line);
+      if (rec && typeof rec === 'object') out.push({ ...rec, id: rec.id ?? `legacy-${i}` });
+    } catch { /* 跳过损坏行，不让一条脏日志毁掉全部历史 */ }
+  });
+  return out;
+}
+
+/**
+ * 事务日志（倒序，最近优先）。
+ * 撤销改为「追加墓碑」：{type:'undo', of:<id>}，不再整文件重写，
+ * 因此 200 条以外的历史不会被截断，撤销也不会与并发写入互相踩踏。
+ */
+export async function journalList(dataDir, limit = 100) {
+  const all = await journalReadAll(dataDir);
+  const undoneIds = new Set(all.filter((r) => r.type === 'undo' && r.of).map((r) => r.of));
+  return all
+    .filter((r) => r.type !== 'undo')
+    .map((r) => (undoneIds.has(r.id) ? { ...r, undone: true } : r))
+    .slice(-limit)
+    .reverse();
+}
+
+/** 记一笔撤销墓碑（只追加，不重写历史） */
+export async function journalMarkUndone(dataDir, id, { at = new Date().toISOString(), note = null } = {}) {
+  await journalAppend(dataDir, { type: 'undo', of: id, at, ...(note ? { note } : {}) });
 }
 
 /** 撤销一笔：preSha=null → 删除新文件；否则从备份恢复 */
