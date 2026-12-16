@@ -149,11 +149,49 @@ process.on('unhandledRejection', (reason) => logCrash('unhandledRejection', Stri
 if (app && typeof app.on === 'function') { app.on('render-process-gone', (_e, _wc, details) => logCrash('render-process-gone', JSON.stringify(details))); }
 if (app && typeof app.on === 'function') { app.on('child-process-gone', (_e, details) => logCrash('child-process-gone', JSON.stringify(details))); }
 
+// 启动态：services 初始化失败或存储双重损坏时为非空，窗口改为显示「数据目录损坏」提示页
+let startupError = null;
+let ipcRegistered = null; // 'full' | 'startup'
+
 async function bootstrap() {
   const { createServices, electronCrypto } = await import('./services/index.js');
   const crypto = electronCrypto(app.safeStorage);
   services = createServices({ dataDir: app.getPath('userData'), cryptoProvider: crypto });
   await services.load();
+  if (services.store.readOnly) startupError = services.store.lastLoad;
+  else startupError = null;
+  return services;
+}
+
+/** 启动态通道：数据目录不可用时渲染层靠它们展示提示页、打开目录、重试加载 */
+function registerStartupIpc() {
+  ipcHandle('startup:state', () => (startupError
+    ? {
+        ok: false,
+        code: startupError.code ?? 'E_STORE_CORRUPT',
+        dataDir: app.getPath('userData'),
+        corruptPaths: startupError.corruptPaths ?? [],
+        errors: startupError.errors ?? [],
+      }
+    : { ok: true, dataDir: app.getPath('userData') }));
+  ipcHandle('startup:reload', async () => {
+    try { await bootstrap(); } catch (err) {
+      logCrash('bootstrap-retry', err?.stack ?? String(err));
+      startupError = { ok: false, code: 'E_STORE_CORRUPT', corruptPaths: [], errors: [{ path: app.getPath('userData'), error: String(err.message ?? err) }] };
+    }
+    if (!services || startupError) return { ok: false, code: startupError?.code ?? 'E_STORE_CORRUPT' };
+    registerIpc();
+    rebuildTrayOnce(null);
+    startSyncLoop();
+    setupAutoUpdate();
+    return { ok: true };
+  });
+  ipcHandle('settings:openPath', (p) => {
+    const dir = app.getPath('userData');
+    const map = { data: dir, backups: path.join(dir, 'backups') };
+    shell.openPath(map[p.target] ?? dir);
+    return true;
+  });
 }
 
 function createWindow() {
@@ -225,15 +263,24 @@ function rebuildTray() {
   tray.setContextMenu(contextMenu);
 }
 
-function registerIpc() {
-  const handle = (channel, fn) => ipcMain.handle(channel, async (_ev, payload) => {
+const registeredChannels = new Set();
+
+function ipcHandle(channel, fn) {
+  if (registeredChannels.has(channel)) return; // 启动态与完整态可能都想注册同一通道，先注册者生效
+  registeredChannels.add(channel);
+  ipcMain.handle(channel, async (_ev, payload) => {
     try { return { ok: true, data: await fn(payload ?? {}) }; }
     catch (err) { return { ok: false, error: String(err.message ?? err), code: err.code ?? null }; }
   });
+}
 
-  handle('agents:probeAll', () => services.agents.probeAll());
-  handle('agents:probe', (p) => services.agents.probe(p.agentId, p));
-  handle('stats:dashboard', async () => {
+function registerIpc() {
+  if (ipcRegistered === 'full') return;
+  ipcRegistered = 'full';
+
+  ipcHandle('agents:probeAll', () => services.agents.probeAll());
+  ipcHandle('agents:probe', (p) => services.agents.probe(p.agentId, p));
+  ipcHandle('stats:dashboard', async () => {
     const agentsProbe = await services.agents.probeAll().catch(() => []);
     // 今日消费：并发拉各站（带 10 分钟缓存；失效/未登录站点静默跳过）
     const todayRows = {};
@@ -244,7 +291,7 @@ function registerIpc() {
     const { buildDashboard } = await import('./services/dashboard.js');
     return buildDashboard(services.store, agentsProbe, todayRows);
   });
-  handle('stats:journal', () => services.deploy.journal());
+  ipcHandle('stats:journal', () => services.deploy.journal());
 
   // AI 排行榜（内嵌站点）辅助通道
   ipcMain.on('aip:open-external', (_e, url) => {
@@ -252,13 +299,13 @@ function registerIpc() {
   });
 
   // 比价：本地价格库
-  handle('book:sync', (p) => services.books.syncAll(p));
-  handle('book:syncStation', (p) => services.books.syncStation(p.stationId, p));
-  handle('book:query', (p) => services.books.query(p));
-  handle('book:stats', () => services.books.stats());
-  handle('book:clear', () => services.books.clear());
+  ipcHandle('book:sync', (p) => services.books.syncAll(p));
+  ipcHandle('book:syncStation', (p) => services.books.syncStation(p.stationId, p));
+  ipcHandle('book:query', (p) => services.books.query(p));
+  ipcHandle('book:stats', () => services.books.stats());
+  ipcHandle('book:clear', () => services.books.clear());
 
-  handle('stations:list', () => services.store.state.stations.map((s) => ({
+  ipcHandle('stations:list', () => services.store.state.stations.map((s) => ({
     ...s,
     password: undefined, // 密码不下发渲染层，只暴露 hasPassword 标志
     hasPassword: Boolean(s.password),
@@ -266,23 +313,23 @@ function registerIpc() {
     sessionError: s.sessionError ?? null,
     keys: s.keys.map((k) => ({ ...k, key: k.key ? k.key.slice(0, 8) + '…' + k.key.slice(-4) : null })),
   })));
-  handle('stations:add', (p) => services.stations.add(p).then(rebuildTrayOnce));
-  handle('stations:login', (p) => services.stations.login(p.id, p).then(rebuildTrayOnce));
-  handle('stations:refresh', (p) => services.stations.refresh(p.id).then(rebuildTrayOnce));
-  handle('stations:remove', (p) => services.stations.remove(p.id).then(rebuildTrayOnce));
-  handle('stations:addKey', (p) => services.stations.addKey(p).then(rebuildTrayOnce));
-  handle('stations:createToken', (p) => services.stations.createToken(p.id, p).then(rebuildTrayOnce));
-  handle('stations:verifyKey', (p) => services.stations.verifyKey(p.id, p.keyId, p));
-  handle('stations:revealKey', (p) => services.stations.revealKey(p.stationId, p.keyId));
-  handle('stations:listModels', (p) => services.stations.listModels(p.stationId, p.keyId));
-  handle('stations:probeModel', (p) => services.stations.probeModel(p.stationId, p.keyId, p));
-  handle('stations:fetchPricing', (p) => services.stations.fetchPricing(p.stationId, p));
-  handle('stations:setRechargeRatio', (p) => services.stations.setRechargeRatio(p.stationId, p.ratio));
-  handle('stations:effectiveRatio', (p) => services.stations.effectiveRechargeRatio(p.stationId));
-  handle('stations:loginRequirements', (p) => services.stations.loginRequirements(p.stationId));
-  handle('stations:applySession', (p) => services.stations.applySession(p.stationId, p.session ?? {}).then(rebuildTrayOnce));
-  handle('stations:browserLogin', (p) => browserLoginWindow(p.stationId));
-  handle('stations:updateProtocol', (p) => {
+  ipcHandle('stations:add', (p) => services.stations.add(p).then(rebuildTrayOnce));
+  ipcHandle('stations:login', (p) => services.stations.login(p.id, p).then(rebuildTrayOnce));
+  ipcHandle('stations:refresh', (p) => services.stations.refresh(p.id).then(rebuildTrayOnce));
+  ipcHandle('stations:remove', (p) => services.stations.remove(p.id).then(rebuildTrayOnce));
+  ipcHandle('stations:addKey', (p) => services.stations.addKey(p).then(rebuildTrayOnce));
+  ipcHandle('stations:createToken', (p) => services.stations.createToken(p.id, p).then(rebuildTrayOnce));
+  ipcHandle('stations:verifyKey', (p) => services.stations.verifyKey(p.id, p.keyId, p));
+  ipcHandle('stations:revealKey', (p) => services.stations.revealKey(p.stationId, p.keyId));
+  ipcHandle('stations:listModels', (p) => services.stations.listModels(p.stationId, p.keyId));
+  ipcHandle('stations:probeModel', (p) => services.stations.probeModel(p.stationId, p.keyId, p));
+  ipcHandle('stations:fetchPricing', (p) => services.stations.fetchPricing(p.stationId, p));
+  ipcHandle('stations:setRechargeRatio', (p) => services.stations.setRechargeRatio(p.stationId, p.ratio));
+  ipcHandle('stations:effectiveRatio', (p) => services.stations.effectiveRechargeRatio(p.stationId));
+  ipcHandle('stations:loginRequirements', (p) => services.stations.loginRequirements(p.stationId));
+  ipcHandle('stations:applySession', (p) => services.stations.applySession(p.stationId, p.session ?? {}).then(rebuildTrayOnce));
+  ipcHandle('stations:browserLogin', (p) => browserLoginWindow(p.stationId));
+  ipcHandle('stations:updateProtocol', (p) => {
     const st = services.store.findStation(p.id);
     if (!st) throw new Error(`找不到中转站: ${p.id}`);
     if (!['newapi', 'sub2api', 'anthropic', 'generic'].includes(p.protocol)) throw new Error(`未知协议: ${p.protocol}`);
@@ -292,15 +339,15 @@ function registerIpc() {
     st.sessionError = null;
     return services.store.save().then(() => services.store.findStation(st.id));
   });
-  handle('stations:captureSession', (p) => captureLoginSession(p.stationId).then(rebuildTrayOnce));
+  ipcHandle('stations:captureSession', (p) => captureLoginSession(p.stationId).then(rebuildTrayOnce));
 
-  handle('deploy:run', (p) => services.deploy.deploy(p).then(rebuildTrayOnce));
-  handle('deploy:switch', (p) => services.deploy.switch(p.agentId, p.entryId).then(rebuildTrayOnce));
-  handle('deploy:remove', (p) => services.deploy.remove(p.agentId, p.entryId).then(rebuildTrayOnce));
-  handle('deploy:undo', () => services.deploy.undo().then(rebuildTrayOnce));
-  handle('deploy:journal', () => services.deploy.journal());
+  ipcHandle('deploy:run', (p) => services.deploy.deploy(p).then(rebuildTrayOnce));
+  ipcHandle('deploy:switch', (p) => services.deploy.switch(p.agentId, p.entryId).then(rebuildTrayOnce));
+  ipcHandle('deploy:remove', (p) => services.deploy.remove(p.agentId, p.entryId).then(rebuildTrayOnce));
+  ipcHandle('deploy:undo', () => services.deploy.undo().then(rebuildTrayOnce));
+  ipcHandle('deploy:journal', () => services.deploy.journal());
 
-  handle('entries:list', () => {
+  ipcHandle('entries:list', () => {
     const out = {};
     for (const id of services.agents.ids) {
       const st = services.store.agentState(id);
@@ -309,24 +356,24 @@ function registerIpc() {
     return out;
   });
 
-  handle('settings:get', () => services.store.state.settings);
-  handle('settings:set', (p) => {
+  ipcHandle('settings:get', () => services.store.state.settings);
+  ipcHandle('settings:set', (p) => {
     services.store.state.settings = { ...services.store.state.settings, ...p };
     return services.store.save();
   });
-  handle('sync:run', () => syncRun(true).then(rebuildTrayOnce));
-  handle('update:check', async () => {
+  ipcHandle('sync:run', () => syncRun(true).then(rebuildTrayOnce));
+  ipcHandle('update:check', async () => {
     if (!app.isPackaged) return { dev: true, version: app.getVersion() };
     const { autoUpdater } = require('electron-updater');
     const r = await autoUpdater.checkForUpdates().catch((e) => ({ error: String(e.message ?? e) }));
     return { version: app.getVersion(), latest: r?.updateInfo?.version ?? null, error: r?.error ?? null };
   });
-  handle('update:install', () => {
+  ipcHandle('update:install', () => {
     if (!app.isPackaged) return { dev: true };
     try { require('electron-updater').autoUpdater.quitAndInstall(); } catch { /* ignore */ }
     return { quitting: true };
   });
-  handle('settings:openPath', (p) => {
+  ipcHandle('settings:openPath', (p) => {
     const map = { data: services.dataDir, backups: path.join(services.dataDir, 'backups') };
     shell.openPath(map[p.target] ?? services.dataDir);
     return true;
@@ -686,7 +733,19 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     // Chromium 辅助功能：让 UIA/读屏器能看到渲染层内容（System Windows 自动化测试依赖）
     try { app.setAccessibilitySupportEnabled(true); } catch { /* ignore */ }
-    await bootstrap();
+    try {
+      await bootstrap();
+    } catch (err) {
+      // 数据目录损坏/无权限：不再白屏退出，降级为「提示页 + 可重试」
+      logCrash('bootstrap', err?.stack ?? String(err));
+      startupError = { ok: false, code: 'E_STORE_CORRUPT', corruptPaths: [], errors: [{ path: app.getPath('userData'), error: String(err.message ?? err) }] };
+    }
+    if (startupError || !services) {
+      registerStartupIpc();
+      createWindow();
+      return;
+    }
+    registerStartupIpc();
     registerIpc();
     createWindow();
     rebuildTray();

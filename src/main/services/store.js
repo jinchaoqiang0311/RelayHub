@@ -65,24 +65,93 @@ function decryptDeep(crypto, value) {
 
 export function createStore(dataDir, cryptoProvider) {
   const file = path.join(dataDir, 'store.json');
+  const bakFile = `${file}.bak`;
   const state = { version: 1, stations: [], agents: {}, settings: { backupKeep: 20 } };
+  let readOnly = false;
+  let lastLoad = { ok: true, recoveredFrom: null };
 
-  async function load() {
-    let text;
-    try { text = await fsp.readFile(file, 'utf8'); } catch { return state; }
+  async function readOrNull(p) {
+    try { return await fsp.readFile(p, 'utf8'); } catch { return null; }
+  }
+
+  /** 坏文件留证：复制一份 store.corrupt-<ts>.json，绝不改动/删除原文件 */
+  async function keepEvidence(text, suffix = '') {
     try {
-      const doc = JSON.parse(text);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      await fsp.writeFile(path.join(dataDir, `store.corrupt-${stamp}${suffix}.json`), text, 'utf8');
+    } catch { /* 留证失败不影响主流程 */ }
+  }
+
+  /** 解析并把一份文档灌进 state（先解析成功再赋值，避免半截状态） */
+  function ingest(text) {
+    let doc;
+    try { doc = JSON.parse(text); } catch (err) { return { ok: false, error: err.message }; }
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { ok: false, error: '顶层不是对象' };
+    try {
+      const stations = (doc.stations ?? []).map((s) => decryptDeep(cryptoProvider, s));
+      const agents = decryptDeep(cryptoProvider, doc.agents ?? {});
+      if (!Array.isArray(stations)) return { ok: false, error: 'stations 不是数组' };
       state.version = doc.version ?? 1;
-      state.stations = (doc.stations ?? []).map((s) => decryptDeep(cryptoProvider, s));
-      state.agents = decryptDeep(cryptoProvider, doc.agents ?? {});
+      state.stations = stations;
+      state.agents = agents && typeof agents === 'object' ? agents : {};
       state.settings = { ...state.settings, ...(doc.settings ?? {}) };
+      return { ok: true };
     } catch (err) {
-      throw new Error(`存储文件损坏：${file}（${err.message}）`);
+      return { ok: false, error: err.message };
     }
-    return state;
+  }
+
+  /**
+   * 读取：主文件坏 → 回退 store.json.bak；两者都坏 → 只读态（E_STORE_CORRUPT），
+   * 绝不抛错让应用白屏，也绝不覆盖用户唯一的那份坏文件。
+   */
+  async function load() {
+    const mainText = await readOrNull(file);
+    if (mainText === null) {
+      readOnly = false;
+      lastLoad = { ok: true, recoveredFrom: null };
+      return lastLoad;
+    }
+    const main = ingest(mainText);
+    if (main.ok) {
+      readOnly = false;
+      lastLoad = { ok: true, recoveredFrom: null };
+      return lastLoad;
+    }
+    await keepEvidence(mainText);
+    const corruptPaths = [file];
+    const errors = [{ path: file, error: main.error }];
+    const bakText = await readOrNull(bakFile);
+    if (bakText !== null) {
+      const bak = ingest(bakText);
+      if (bak.ok) {
+        readOnly = false;
+        lastLoad = { ok: true, recoveredFrom: 'bak', corruptPaths, errors };
+        return lastLoad;
+      }
+      await keepEvidence(bakText, '-bak');
+      corruptPaths.push(bakFile);
+      errors.push({ path: bakFile, error: bak.error });
+    }
+    readOnly = true;
+    lastLoad = { ok: false, code: 'E_STORE_CORRUPT', corruptPaths, errors };
+    return lastLoad;
+  }
+
+  /** 轮转备份：仅当现文件是合法 JSON 才复制——坏文件不得覆盖上一个好快照 */
+  async function rotateBackup() {
+    const text = await readOrNull(file);
+    if (text === null) return false;
+    try { JSON.parse(text); } catch { return false; }
+    try { await fsp.copyFile(file, bakFile); return true; } catch { return false; }
   }
 
   async function save() {
+    if (readOnly) {
+      const err = new Error(`存储处于只读态（store.json 与备份均已损坏）：请修复或移走 ${file} 后重启`);
+      err.code = 'E_STORE_READONLY';
+      throw err;
+    }
     const doc = {
       version: 1,
       stations: state.stations.map((s, i) => encryptDeep(cryptoProvider, s, ['stations', i])),
@@ -90,6 +159,7 @@ export function createStore(dataDir, cryptoProvider) {
       settings: state.settings,
     };
     await fsp.mkdir(dataDir, { recursive: true });
+    await rotateBackup();
     const tmp = `${file}.tmp`;
     await fsp.writeFile(tmp, JSON.stringify(doc, null, 2), 'utf8');
     await fsp.rename(tmp, file);
@@ -98,6 +168,8 @@ export function createStore(dataDir, cryptoProvider) {
   return {
     dataDir,
     get state() { return state; },
+    get readOnly() { return readOnly; },
+    get lastLoad() { return lastLoad; },
     load,
     save,
     // 便捷方法

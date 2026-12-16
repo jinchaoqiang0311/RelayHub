@@ -1450,6 +1450,7 @@ function showSyncSummary(s) {
 
 $('#app').addEventListener('click', onMainClick);
 $$('.nav-btn').forEach((b) => b.onclick = async () => {
+  if (state.corrupt) return; // 只读提示页：视图切换无意义
   state.view = b.dataset.view;
   if (state.view === 'compare') {
     try { await loadCompareStats(); } catch { /* 库为空也能进页面 */ }
@@ -1463,4 +1464,48 @@ window.relayhub.onUpdate(({ stage }) => {
 });
 window.relayhub.onError(({ message }) => toast(message, 'err'));
 
-refreshAll().then(render).catch((err) => toast(`初始化失败：${err.message}`, 'err'));
+/* ---------------- 启动 ---------------- */
+/** 数据目录损坏时的提示页（此时主进程只注册了最小 IPC，refreshAll 不可用） */
+function renderCorruptState(info) {
+  const paths = (info.corruptPaths ?? []).map((p) => `<li><code>${esc(p)}</code></li>`).join('');
+  const detail = (info.errors ?? []).map((e) => `<li><code>${esc(e.path)}</code>：${esc(e.error)}</li>`).join('');
+  $('#main').innerHTML = `
+  <h2>数据文件损坏，已进入只读模式</h2>
+  <p class="sub">RelayHub 不会覆盖你现有的数据：损坏的文件已原样保留，并复制了一份 store.corrupt-*.json 作为留证。</p>
+  <section class="card">
+    <h3>建议处理</h3>
+    <ol class="muted" style="margin-left:18px;line-height:1.9">
+      <li>打开数据目录，把 <code>store.json</code> 与 <code>store.json.bak</code> 另存到别处</li>
+      <li>保住数据：把能解析的那份重命名为 <code>store.json</code>，再点「重新加载」</li>
+      <li>从头开始：删掉 <code>store.json</code>（备份目录里的 .bak 不动），再点「重新加载」</li>
+    </ol>
+    <div class="row" style="margin-top:12px">
+      <button class="btn primary" id="btn-startup-reload">重新加载</button>
+      <button class="btn" id="btn-startup-opendir">打开数据目录</button>
+    </div>
+    <div class="muted" style="margin-top:10px">数据目录：<code>${esc(info.dataDir ?? '')}</code></div>
+    ${paths ? `<div class="muted" style="margin-top:6px">损坏文件：<ul style="margin-left:18px">${paths}</ul></div>` : ''}
+    ${detail ? `<div class="muted" style="margin-top:6px">错误详情：<ul style="margin-left:18px">${detail}</ul></div>` : ''}
+  </section>`;
+  $('#btn-startup-reload').onclick = async () => {
+    const r = await window.relayhub.invoke('startup:reload');
+    if (r?.ok && r.data?.ok) { window.location.reload(); return; }
+    toast('仍然无法读取数据文件，请按上面步骤处理后重试', 'err');
+  };
+  $('#btn-startup-opendir').onclick = () => window.relayhub.invoke('settings:openPath', { target: 'data' });
+}
+
+async function boot() {
+  // 主进程在存储双重损坏时只注册最小 IPC；健康态下 startup:state 回 ok:true
+  const st = await window.relayhub.invoke('startup:state').catch(() => null);
+  const info = st?.ok ? st.data : null;
+  if (info && info.ok === false) {
+    state.corrupt = true;
+    renderCorruptState(info);
+    return;
+  }
+  await refreshAll();
+  render();
+}
+
+boot().catch((err) => toast(`初始化失败：${err.message}`, 'err'));

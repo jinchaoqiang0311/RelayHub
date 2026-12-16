@@ -12,6 +12,8 @@ const CHANNELS = new Set([
   'entries:list', 'sync:run',
   'update:check', 'update:install',
   'settings:get', 'settings:set', 'settings:openPath',
+  // 启动态：数据目录损坏时的提示页 / 重试
+  'startup:state', 'startup:reload',
 ]);
 
 contextBridge.exposeInMainWorld('relayhub', {
