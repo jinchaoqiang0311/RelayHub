@@ -4,6 +4,7 @@ const targets = [
   '../src/main/services/fsutils.js',
   '../src/main/services/store.js',
   '../src/main/services/deploy.js',
+  '../src/main/services/writeOps.js',
   '../src/main/services/index.js',
   '../src/main/agents/io.js',
   '../src/main/agents/claude.js',

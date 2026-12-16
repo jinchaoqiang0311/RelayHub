@@ -3,7 +3,8 @@
 import path from 'node:path';
 import { AGENT_META } from '../../shared/constants.js';
 import { adapterFor, resolveAgentDirFor } from '../agents/index.js';
-import { exists, readText, sha256, atomicWrite, backupFile, pruneBackups, journalAppend, journalList, journalUndo } from './fsutils.js';
+import { readText, sha256, journalList, journalUndo } from './fsutils.js';
+import { applyOps } from './writeOps.js';
 import { runningAgents } from './procs.js';
 import { clientFor, isMaskedKey } from '../relays/index.js';
 
@@ -41,40 +42,11 @@ export function createDeployService({ store, dataDir, backupRoot }) {
   }
 
   async function writeOps(agentId, live, ops, { journalTag }) {
-    const written = [];
-    for (const op of ops) {
-      const preText = await readText(op.path);
-      const preSha = preText !== null ? sha256(preText) : null;
-      let backupPath = null;
-      if (!op.deleteFile && preText !== null) {
-        backupPath = await backupFile(backupRoot, agentId, op.path);
-        await pruneBackups(backupRoot, agentId, path.basename(op.path), keep());
-      }
-      if (op.deleteFile) {
-        const e = await exists(op.path);
-        if (e) {
-          backupPath = await backupFile(backupRoot, agentId, op.path);
-          const { rm } = await import('node:fs/promises');
-          await rm(op.path, { force: true });
-        }
-      } else if (preText !== op.text) {
-        await atomicWrite(op.path, op.text);
-      }
-      const postText = op.deleteFile ? null : await readText(op.path);
-      await journalAppend(dataDir, {
-        at: new Date().toISOString(),
-        agent: agentId,
-        tag: journalTag,
-        path: op.path,
-        preSha,
-        postSha: postText !== null ? sha256(postText) : null,
-        backupPath,
-        op: op.deleteFile ? 'delete' : op.restoreText !== undefined ? 'restore' : 'write',
-        undone: false,
-      });
-      written.push({ path: op.path, action: op.deleteFile ? 'delete' : 'write', backupPath });
-    }
-    return written;
+    // 关键：把 readLive 读到的指纹带进写入层——用户在 edit 期间用 CLI 改了配置时，
+    // 写入会以 E_CONCURRENT_MODIFY 拒绝，而不是静默覆盖。
+    const livePreSha = live.text !== null ? sha256(live.text) : null;
+    const prepared = ops.map((op) => (op.path === live.path ? { ...op, preSha: livePreSha } : op));
+    return applyOps({ dataDir, backupRoot, agentId, ops: prepared, journalTag, keep: keep() });
   }
 
   async function applyEntry(agentId, entry, { dryRun = false } = {}) {

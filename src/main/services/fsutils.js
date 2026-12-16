@@ -73,13 +73,19 @@ export async function pruneBackups(backupRoot, agentId, fileName, keep = 20) {
 }
 
 /**
- * 原子写：tmp + rename；expectedSha 非 null 时先校验现文件指纹，
- * 不一致说明外部并发修改，拒绝覆盖（GPTZZZ 同款策略）。
+ * 原子写：tmp + rename；写前做两道并发保护：
+ *   expectedSha 非 null → 现文件指纹必须一致，否则说明被外部改过，拒绝覆盖；
+ *   expectAbsent → 现文件必须不存在，否则说明「以为要新建的文件」被别人抢先创建。
  */
-export async function atomicWrite(filePath, content, { expectedSha = null, mode = 0o600 } = {}) {
-  if (expectedSha !== null) {
+export async function atomicWrite(filePath, content, { expectedSha = null, expectAbsent = false, mode = 0o600 } = {}) {
+  if (expectedSha !== null || expectAbsent) {
     const cur = await readText(filePath);
-    if (cur !== null && sha256(cur) !== expectedSha) {
+    if (expectAbsent && cur !== null) {
+      const err = new Error(`文件原本不存在，但已被其它进程创建，已拒绝覆盖：${filePath}`);
+      err.code = 'E_CONCURRENT_MODIFY';
+      throw err;
+    }
+    if (expectedSha !== null && cur !== null && sha256(cur) !== expectedSha) {
       const err = new Error(`文件在被外部修改，已拒绝覆盖：${filePath}（可手动备份后重试）`);
       err.code = 'E_CONCURRENT_MODIFY';
       throw err;
