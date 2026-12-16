@@ -38,12 +38,19 @@ jobs:
 
       - name: Run test suite
         run: |
+          node --check src/main/main.cjs
+          node --check src/preload.cjs
           node bin/check-syntax.mjs
           node test/smoke.mjs
           node test/station-sync.mjs
           node test/dashboard.mjs
           node test/pricebook.mjs
           node test/sub2api-render.mjs
+          node test/procs-probe.mjs
+          node test/secure-store.mjs
+          node test/deploy-safety.mjs
+          node test/store-recovery.mjs
+          node test/ipc-surface.mjs
           node test/ui-check.mjs
 
       - name: Build distributables

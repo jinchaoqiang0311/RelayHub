@@ -35,7 +35,10 @@ jobs:
           # 跳过 Electron 二进制下载：CI 只跑单元/拟真测试，不需要 GUI
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
-      - name: Syntax guards (22 modules + 11 UI/feature guards)
+      - name: Syntax check (CJS entrypoints)
+        run: node --check src/main/main.cjs && node --check src/preload.cjs
+
+      - name: Syntax guards (24 modules + UI/feature guards)
         run: node bin/check-syntax.mjs
 
       - name: Smoke tests
@@ -55,6 +58,18 @@ jobs:
 
       - name: Process probe
         run: node test/procs-probe.mjs
+
+      - name: Secure store (encryption domain)
+        run: node test/secure-store.mjs
+
+      - name: Deploy safety (fingerprint / journal / delete)
+        run: node test/deploy-safety.mjs
+
+      - name: Store recovery (corrupt file fallback)
+        run: node test/store-recovery.mjs
+
+      - name: IPC surface (view projection / channels / version)
+        run: node test/ipc-surface.mjs
 
       - name: UI tokens / contrast / a11y
         run: node test/ui-check.mjs

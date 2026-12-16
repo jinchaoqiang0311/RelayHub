@@ -1,6 +1,5 @@
 // 部署编排：中转站 Key → Agent 配置文件
 // 流程（GPTZZZ v4 同款安全语义）：读活档 → 全量备份 → 原子写（指纹校验）→ 事务日志 → 更新入口库
-import path from 'node:path';
 import { AGENT_META } from '../../shared/constants.js';
 import { adapterFor, resolveAgentDirFor } from '../agents/index.js';
 import { readText, sha256, journalList, journalUndo, journalMarkUndone } from './fsutils.js';
