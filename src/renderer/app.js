@@ -188,7 +188,10 @@ function renderStations() {
   return `
   <div class="spread">
     <div><h2>中转站</h2><p class="sub">管理多个中转站账号；登录后自动拉取该站的全部 API Key 与余额</p></div>
-    <div class="row"><button class="btn primary" id="btn-add-station">+ 添加中转站</button></div>
+    <div class="row">
+      ${state.stations.length ? '<button class="btn" id="btn-refresh-all-stations">刷新全部站点</button>' : ''}
+      <button class="btn primary" id="btn-add-station">+ 添加中转站</button>
+    </div>
   </div>
   <section>${state.stations.length ? cards : `<div class="card"><p class="muted">还没有中转站。点击右上角添加，例如 https://api.xxx.com（new-api/one-api 系站点）。</p></div>`}</section>`;
 }
@@ -1411,6 +1414,30 @@ function render() {
   }
   if (state.view === 'stations') {
     $('#btn-add-station').onclick = addStationDialog;
+    $('#btn-refresh-all-stations').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      const orig = btn.textContent;
+      btn.textContent = '刷新中…';
+      let okCount = 0;
+      const fail = [];
+      for (const s of state.stations) {
+        if (!LOGIN_PROTOCOLS.includes(s.protocol)) continue; // 通用模式无会话可刷
+        try {
+          await api('stations:refresh', { id: s.id });
+          okCount += 1;
+        } catch (err) {
+          fail.push(`${s.name}: ${String(err.message ?? err).slice(0, 60)}`);
+        }
+      }
+      await refreshAll(); render();
+      if (fail.length) {
+        toast(`已刷新 ${okCount} 个站点，${fail.length} 个失败（会话失效的请单独重新登录）`, 'err');
+        console.warn('刷新失败明细:', fail);
+      } else {
+        toast(`全部 ${okCount} 个站点已刷新（余额/Key/会话状态）`, 'ok');
+      }
+    };
   }
   if (state.view === 'deploy') {
     $('#btn-undo').onclick = async () => {
